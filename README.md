@@ -467,7 +467,7 @@ Na primeira etapa a aplicação rodava em um único container, criado à mão co
 | Serviço | Imagem | Porta | Função |
 |---|---|---|---|
 | `server` | `httpd:2.4` | 80 | proxy reverso, ponto de entrada |
-| `flask` | construída pelo Dockerfile | 5000 | aplicação web em Python |
+| `flask` | construída pelo Dockerfile | 5000 (só na rede interna) | aplicação web em Python |
 | `db` | `mysql:8.0` | 3306 | armazenamento dos dados |
 
 O fluxo de uma requisição é: **navegador → Apache → Flask → MySQL**, e a resposta faz o caminho de volta.
@@ -586,8 +586,8 @@ services:
       DB_PASSWORD: ${MYSQL_PASSWORD:?Defina no .env}
     volumes:
       - ./app:/app
-    ports:
-      - "5000:5000"
+    expose:
+      - "5000"
     depends_on:
       db:
         condition: service_healthy
@@ -621,7 +621,7 @@ volumes:
 - **`DB_HOST: db`** é o nome do serviço do banco na rede interna.
 - **`depends_on` com `service_healthy`** faz o Flask esperar o banco passar no `healthcheck` antes de iniciar. Sem isso, o Flask subiria assim que o container do MySQL fosse criado, com o banco ainda não pronto para conexões.
 - **`./app:/app`** monta o código local dentro do container. Junto com o `debug=True` do Flask, alterar o `app.py` atualiza a página sem reconstruir a imagem, o contrário do ciclo da seção 11.
-- **`ports`** no lugar de `expose`: o material de referência usa `expose`, que só documenta a porta 5000 na rede interna. Como o trabalho também pede o acesso direto ao Flask, a porta é publicada com `"5000:5000"`.
+- **`expose`** no lugar de `ports`: `expose` só declara a porta 5000 para os outros containers da rede interna, sem publicá-la na VM. Assim o Apache alcança o Flask, mas ninguém de fora acessa a porta 5000 diretamente, e o único ponto de entrada é o Apache na porta 80. Em uma primeira versão a porta era publicada com `ports: "5000:5000"`, o que permitia contornar o proxy, e foi trocada por `expose` para seguir a orientação do professor.
 
 ### Serviço `server`
 
@@ -758,13 +758,13 @@ docker compose ps
 ```
 NAME                     IMAGE                 COMMAND                  SERVICE   STATUS                    PORTS
 projeto-flask-db-1       mysql:8.0             "docker-entrypoint.s…"   db        Up 20 minutes (healthy)   3306/tcp, 33060/tcp
-projeto-flask-flask-1    projeto-flask-flask   "python app.py"          flask     Up 20 minutes             0.0.0.0:5000->5000/tcp, [::]:5000->5000/tcp
+projeto-flask-flask-1    projeto-flask-flask   "python app.py"          flask     Up 20 minutes             5000/tcp
 projeto-flask-server-1   httpd:2.4             "httpd-foreground"       server    Up 16 minutes             0.0.0.0:80->80/tcp, [::]:80->80/tcp
 ```
 
 ![Estado dos três serviços](imagens/compose-ps.png)
 
-Os três serviços estão em execução e o banco aparece como `healthy`. Só as portas 80 e 5000 estão publicadas na VM. A 3306 do MySQL fica acessível apenas dentro da rede interna do Compose.
+Os três serviços estão em execução e o banco aparece como `healthy`. Só a porta 80 do Apache está publicada na VM, indicada por `0.0.0.0:80->80/tcp`. A 5000 do Flask e a 3306 do MySQL aparecem sem `0.0.0.0`, porque ficam acessíveis apenas dentro da rede interna do Compose.
 
 **Criação da tabela.** O banco `meu_banco` é criado sozinho, mas as tabelas não. Ela foi criada pelo cliente do MySQL dentro do container:
 
@@ -801,15 +801,14 @@ SELECT * FROM alunos;
 
 ## 18. Testes de acesso com o Compose
 
-**Redirecionamento de portas.** A VM continuou em NAT, então foi acrescentada uma terceira regra no VirtualBox, junto com as da seção 2:
+**Redirecionamento de portas.** A VM continuou em NAT, porque a rede do laboratório não permite acessar a VM pelo IP. Foi acrescentada no VirtualBox uma regra para o Apache, junto com a do SSH da seção 2:
 
 | Regra | Porta do host | Porta da VM | Para quê |
 |---|---|---|---|
 | SSH | 2222 | 22 | acesso remoto ao terminal |
-| Flask | 5000 | 5000 | acesso direto à aplicação |
 | Apache | 8080 | 80 | acesso pelo proxy reverso |
 
-A porta 8080 foi usada no Windows porque a 80 pode estar ocupada ou exigir administrador.
+A porta 8080 foi usada no Windows porque a 80 pode estar ocupada ou exigir administrador. O VirtualBox entrega a requisição na porta 80 da VM, onde o Apache está escutando. A regra da porta 5000 da primeira etapa deixou de ser usada, porque o Flask não publica mais essa porta.
 
 ![Regras de redirecionamento no VirtualBox](imagens/compose-virtualbox.png)
 
@@ -839,9 +838,13 @@ O `200 OK` confirma o caminho completo: o Apache recebeu, repassou ao Flask, o F
 
 ![Rota /alunos pelo Apache](imagens/compose-alunos-8080.png)
 
-**Direto no Flask, sem passar pelo Apache** (`localhost:5000/alunos`), com os mesmos registros vindos do MySQL:
+**A porta 5000 não responde de fora.** Dentro da VM, o comando abaixo falha com erro de conexão, porque a porta do Flask não está publicada:
 
-![Rota /alunos direto no Flask](imagens/compose-alunos-5000.png)
+```bash
+curl http://localhost:5000
+```
+
+O Flask continua acessível para o Apache pela rede interna do Compose, então todas as páginas passam obrigatoriamente pelo proxy reverso.
 
 ---
 
@@ -969,7 +972,7 @@ CREATE TABLE alunos (
 INSERT INTO alunos (nome) VALUES ('Seu Nome');
 ```
 
-Depois abra `http://localhost` (pelo Apache) ou `http://localhost:5000` (direto no Flask). Se estiver em uma VM em NAT, crie antes as regras de redirecionamento da seção 18 e use `http://localhost:8080` no lugar da porta 80.
+Depois abra `http://localhost`, que passa pelo Apache. Se estiver em uma VM em NAT, crie antes as regras de redirecionamento da seção 18 e use `http://localhost:8080`.
 
 Para encerrar:
 
